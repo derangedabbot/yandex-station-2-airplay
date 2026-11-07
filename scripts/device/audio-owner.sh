@@ -121,6 +121,27 @@ wait_pcm_free() {
   [ "$i" -gt 0 ] && echo "$(date): ждал освобождения звука ${i}с" >> "$LOG"
 }
 
+# Приёмник AirPlay: ищем по /proc, а не через `ps w` — busybox обрезает длинную
+# командную строку (наш бинарник запускается через ld-musl), и шаблон не совпадал.
+receiver_pids() {
+  pids_matching '/data/local/opt/airplay2/bin/shairport-sync'
+}
+
+# Держит ли приёмник устройство воспроизведения прямо сейчас (даже без сессии)
+receiver_holds_pcm() {
+  for p in $(receiver_pids); do
+    for f in /proc/$p/fd/*; do
+      t=$(readlink "$f" 2>/dev/null)
+      case "$t" in *pcmC0D0p*) return 0;; esac
+    done
+  done
+  return 1
+}
+
+kill_receiver() {
+  for p in $(receiver_pids); do kill "$p" 2>/dev/null; done
+}
+
 start_mediad() {
   # Если экземпляров больше одного (лаунчер успевает поднять свой), они дерутся за звук
   # и Алиса молчит. Оставляем ровно один.
@@ -183,7 +204,17 @@ while :; do
       [ -x "$LED" ] && [ -f /run/led-lamp.pid ] && "$LED" stop >/dev/null 2>&1
     fi
 
-    ps w | grep -q '[s]hairport-sync -c /data/local/opt/airplay2' || revive_receiver
+    [ -n "$(receiver_pids)" ] || revive_receiver
+
+    # Приёмник иногда держит звук и БЕЗ сессии (порт 5000 уже закрыт, а pcmC0D0p
+    # всё ещё открыт). Тогда её голос падает с «Device 'default' is busy», и Алиса
+    # молчит — ровно это случилось после AirPlay. Отпускаем устройство.
+    if receiver_holds_pcm; then
+      echo "$(date): приёмник держит звук без сессии — отпускаю" >> "$LOG"
+      kill_receiver
+      wait_pcm_free
+      nohup /data/local/bin/airplay2-daemon.sh >/dev/null 2>&1 &
+    fi
 
     if [ "$AIRPLAY_WAS_ON" = "1" ]; then
       IDLE_COUNT=$((IDLE_COUNT+1))
@@ -192,7 +223,7 @@ while :; do
         [ -x "$LED" ] && "$LED" stop >/dev/null 2>&1
         # приёмник отпускает устройство, а Алису поднимаем сразу: она нужнее,
         # приёмник всё равно вернётся в сеть за пару секунд
-        for p in $(ps w | awk '/[s]hairport-sync -c \/data\/local\/opt\/airplay2/ {print $1}'); do kill "$p" 2>/dev/null; done
+        kill_receiver
         wait_pcm_free
         start_mediad
         nohup /data/local/bin/airplay2-daemon.sh >/dev/null 2>&1 &
