@@ -80,6 +80,13 @@ while :; do
     [ "$SZ" -le 0 ] && break
     [ "$SZ" -gt 600000 ] && break
     dd bs="$SZ" count=1 of="$FRAME" 2>/dev/null
+    # Диагностика: пишем КАЖДЫЙ распознанный текст — без этого не видно, дошла ли фраза
+    # до слушателя вообще (было: при AirPlay «дальше» не срабатывало, и непонятно, чья вина).
+    TXT_DBG=$(/usr/bin/strings -a "$FRAME" 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-120)
+    if [ -n "$TXT_DBG" ] && [ "$TXT_DBG" != "$(cat /tmp/alice-asr.last 2>/dev/null)" ]; then
+      echo "$(date): слышу «$TXT_DBG»" >> "$LOG"
+      echo "$TXT_DBG" > /tmp/alice-asr.last
+    fi
     [ -s "$PAT" ] || continue
     while read -r PATTERN; do
       [ -z "$PATTERN" ] && continue
